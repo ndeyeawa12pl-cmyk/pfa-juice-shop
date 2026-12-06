@@ -1,4 +1,3 @@
-
 // =====================================================================
 // Pipeline DevSecOps - OWASP Juice Shop (PFA)
 // Déploiement local : Minikube
@@ -189,6 +188,7 @@ pipeline {
                                                 --scan /src \
                                                 --exclude "**/node_modules/**" \
                                                 --exclude "**/dist/**" \
+                                                --exclude "**/test/files/**" \
                                                 --disableNodeAudit \
                                                 --nvdApiKey "$NVD_KEY" \
                                                 --format JSON \
@@ -209,6 +209,7 @@ pipeline {
                                             --scan /src \
                                             --exclude "**/node_modules/**" \
                                             --exclude "**/dist/**" \
+                                            --exclude "**/test/files/**" \
                                             --disableNodeAudit \
                                             --format JSON \
                                             --out /report
