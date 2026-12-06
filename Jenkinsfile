@@ -55,18 +55,22 @@ pipeline {
         stage('1. Checkout') {
             steps {
                 checkout scm
-                sh '''
-                    set -eu
-                    rm -rf "$REPORTS"
-                    mkdir -p "$REPORTS"
-                    mkdir -p "$(dirname "$BASELINE_FILE")"
-                    test -f ci/security_gate.py || {
-                        echo "ERREUR : ci/security_gate.py est introuvable dans le dépôt."
-                        exit 1
-                    }
-                    echo "Répertoire du dépôt : $WORKSPACE"
-                    echo "Contexte Docker demandé : $APP_CONTEXT"
-                '''
+                // Lire explicitement le paramètre Jenkins évite de dépendre
+                // de sa présence implicite dans l'environnement du shell.
+                withEnv(["APP_CONTEXT=${params.APP_CONTEXT?.trim() ? params.APP_CONTEXT.trim() : '.'}"]) {
+                    sh '''
+                        set -eu
+                        rm -rf "$REPORTS"
+                        mkdir -p "$REPORTS"
+                        mkdir -p "$(dirname "$BASELINE_FILE")"
+                        test -f ci/security_gate.py || {
+                            echo "ERREUR : ci/security_gate.py est introuvable dans le dépôt."
+                            exit 1
+                        }
+                        echo "Répertoire du dépôt : $WORKSPACE"
+                        echo "Contexte Docker demandé : $APP_CONTEXT"
+                    '''
+                }
             }
         }
 
@@ -78,7 +82,10 @@ pipeline {
                         requiredTools << 'kubectl'
                     }
 
-                    withEnv(["REQUIRED_TOOLS=${requiredTools.join(' ')}"]) {
+                    withEnv([
+                        "REQUIRED_TOOLS=${requiredTools.join(' ')}",
+                        "DEPLOY_ENABLED=${params.DEPLOY ? 'true' : 'false'}"
+                    ]) {
                         sh '''
                             set -eu
                             missing=""
@@ -97,7 +104,7 @@ pipeline {
                             semgrep --version
                             trivy --version | head -1
 
-                            if [ "$DEPLOY" = "true" ]; then
+                            if [ "$DEPLOY_ENABLED" = "true" ]; then
                                 kubectl get nodes
                                 docker exec minikube ctr version
                             fi
@@ -109,16 +116,18 @@ pipeline {
 
         stage('3. Construction de l’image depuis le dépôt') {
             steps {
-                sh '''
-                    set -eu
-                    if [ ! -f "$APP_CONTEXT/Dockerfile" ]; then
-                        echo "ERREUR : aucun Dockerfile trouvé dans $APP_CONTEXT."
-                        echo "Vérifie que le dépôt cloné contient bien le code source et son Dockerfile."
-                        exit 1
-                    fi
-                    docker build --pull -t "$IMAGE" "$APP_CONTEXT"
-                    docker image inspect "$IMAGE" >/dev/null
-                '''
+                withEnv(["APP_CONTEXT=${params.APP_CONTEXT?.trim() ? params.APP_CONTEXT.trim() : '.'}"]) {
+                    sh '''
+                        set -eu
+                        if [ ! -f "$APP_CONTEXT/Dockerfile" ]; then
+                            echo "ERREUR : aucun Dockerfile trouvé dans $APP_CONTEXT."
+                            echo "Vérifie que le dépôt cloné contient bien le code source et son Dockerfile."
+                            exit 1
+                        fi
+                        docker build --pull -t "$IMAGE" "$APP_CONTEXT"
+                        docker image inspect "$IMAGE" >/dev/null
+                    '''
+                }
             }
         }
 
