@@ -1,3 +1,4 @@
+
 // =====================================================================
 // Pipeline DevSecOps - OWASP Juice Shop (PFA)
 // Déploiement local : Minikube
@@ -6,6 +7,7 @@
 // Seules les nouvelles vulnérabilités CRITICAL (ou les escalades vers
 // CRITICAL) bloquent. Les erreurs techniques et rapports incomplets bloquent
 // également : un contrôle non exécuté ne peut pas être déclaré réussi.
+// Les tests (unitaires et fonctionnels) doivent tous réussir.
 // =====================================================================
 
 pipeline {
@@ -16,6 +18,18 @@ pipeline {
         timeout(time: 90, unit: 'MINUTES')
         buildDiscarder(logRotator(numToKeepStr: '20'))
         disableConcurrentBuilds()
+    }
+
+    // Déclenchement automatique :
+    //  - pollSCM : Jenkins vérifie GitHub toutes les 5 minutes environ et
+    //    lance un build uniquement s'il y a un nouveau commit.
+    //  - cron    : un build complet chaque nuit, même sans changement de code,
+    //    pour détecter les CVE publiées depuis le dernier build.
+    // Les builds automatiques utilisent les valeurs par défaut des paramètres
+    // (DEPLOY=true, RESET_BASELINE=false, RUN_DEPCHECK=true).
+    triggers {
+        pollSCM('H/5 * * * *')
+        cron('H 2 * * *')
     }
 
     parameters {
@@ -43,7 +57,7 @@ pipeline {
 
     // GATE_RC n'est volontairement PAS défini ici : une variable déclarée
     // dans environment{} ne peut pas être modifiée par une étape ultérieure.
-    // Tant que l'étape 6 n'a pas tourné, env.GATE_RC est vide (donc != '0').
+    // Tant que l'étape de la Security Gate n'a pas tourné, env.GATE_RC est vide.
     environment {
         IMAGE         = "pfa/juice-shop:${env.BUILD_NUMBER}"
         REPORTS       = "${env.WORKSPACE}/security-reports"
@@ -53,7 +67,7 @@ pipeline {
     }
 
     stages {
-        stage('1. Checkout') {
+        stage('1. Récupération du code source') {
             steps {
                 checkout scm
                 // Lire explicitement le paramètre Jenkins évite de dépendre
@@ -62,12 +76,14 @@ pipeline {
                     sh '''
                         set -eu
                         rm -rf "$REPORTS"
-                        mkdir -p "$REPORTS"
+                        mkdir -p "$REPORTS/tests"
                         mkdir -p "$(dirname "$BASELINE_FILE")"
-                        test -f ci/security_gate.py || {
-                            echo "ERREUR : ci/security_gate.py est introuvable dans le dépôt."
-                            exit 1
-                        }
+                        for f in ci/security_gate.py ci/functional_tests.sh; do
+                            test -f "$f" || {
+                                echo "ERREUR : $f est introuvable dans le dépôt."
+                                exit 1
+                            }
+                        done
                         echo "Répertoire du dépôt : $WORKSPACE"
                         echo "Contexte Docker demandé : $APP_CONTEXT"
                     '''
@@ -115,7 +131,53 @@ pipeline {
             }
         }
 
-        stage('3. Construction de l’image depuis le dépôt') {
+        stage('3. Tests unitaires') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    withEnv(["APP_CONTEXT=${params.APP_CONTEXT?.trim() ? params.APP_CONTEXT.trim() : '.'}"]) {
+                        // Les tests tournent dans un conteneur Node (même version
+                        // majeure que le Dockerfile). Le code est copié dans le
+                        // conteneur : le workspace Jenkins reste propre.
+                        sh '''
+                            set -eu
+                            test -f "$APP_CONTEXT/package.json" || {
+                                echo "ERREUR : package.json introuvable dans $APP_CONTEXT."
+                                exit 1
+                            }
+                            docker run --rm \
+                                --user "$(id -u):$(id -g)" \
+                                -e HOME=/tmp \
+                                -e npm_config_cache=/tmp/.npm \
+                                -v "$WORKSPACE/$APP_CONTEXT:/src:ro" \
+                                -v "$REPORTS/tests:/out:rw" \
+                                node:24 \
+                                sh -c '
+                                    set -eu
+                                    mkdir -p /tmp/app
+                                    cd /src
+                                    tar --exclude=./node_modules \
+                                        --exclude=./frontend/node_modules \
+                                        --exclude=./.git \
+                                        --exclude=./security-reports \
+                                        -cf - . | tar -xf - -C /tmp/app
+                                    cd /tmp/app
+                                    echo "Version de Juice Shop :"
+                                    npm pkg get version
+                                    if [ -f package-lock.json ]; then
+                                        npm ci --ignore-scripts --no-audit --no-fund
+                                    else
+                                        npm install --ignore-scripts --no-audit --no-fund
+                                    fi
+                                    NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=/out/unit-tests.xml" \
+                                        npm run test:server
+                                '
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('4. Construction de l’image depuis le dépôt') {
             steps {
                 withEnv(["APP_CONTEXT=${params.APP_CONTEXT?.trim() ? params.APP_CONTEXT.trim() : '.'}"]) {
                     sh '''
@@ -132,7 +194,7 @@ pipeline {
             }
         }
 
-        stage('4. Scans de sécurité') {
+        stage('5. Scans de sécurité') {
             parallel {
                 stage('Semgrep - SAST') {
                     steps {
@@ -146,6 +208,7 @@ pipeline {
                                     --config p/secrets \
                                     --exclude node_modules \
                                     --exclude frontend/dist \
+                                    --exclude security-reports \
                                     --metrics=off \
                                     --quiet \
                                     --json \
@@ -191,6 +254,7 @@ pipeline {
                                                 --exclude "**/node_modules/**" \
                                                 --exclude "**/dist/**" \
                                                 --exclude "**/test/files/**" \
+                                                --exclude "**/security-reports/**" \
                                                 --disableNodeAudit \
                                                 --nvdApiKey "$NVD_KEY" \
                                                 --format JSON \
@@ -212,6 +276,7 @@ pipeline {
                                             --exclude "**/node_modules/**" \
                                             --exclude "**/dist/**" \
                                             --exclude "**/test/files/**" \
+                                            --exclude "**/security-reports/**" \
                                             --disableNodeAudit \
                                             --format JSON \
                                             --out /report
@@ -245,7 +310,7 @@ pipeline {
             }
         }
 
-        stage('5. Staging local et scan dynamique ZAP') {
+        stage('6. Staging local et tests fonctionnels') {
             steps {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     sh '''
@@ -276,6 +341,26 @@ pipeline {
                             exit 1
                         fi
 
+                        # Tests fonctionnels en boîte noire sur l'application
+                        # réellement construite (même image que celle déployée).
+                        docker run --rm \
+                            --network "$NET" \
+                            --user "$(id -u):$(id -g)" \
+                            --entrypoint sh \
+                            -v "$WORKSPACE/ci:/tests:ro" \
+                            -v "$REPORTS/tests:/out:rw" \
+                            curlimages/curl:8.10.1 \
+                            /tests/functional_tests.sh http://juice:3000 /out/functional-tests.xml
+                    '''
+                }
+            }
+        }
+
+        stage('7. Scan dynamique ZAP') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh '''
+                        set -eu
                         mkdir -p "$REPORTS/zap-wrk"
                         chmod 777 "$REPORTS/zap-wrk"
 
@@ -311,7 +396,7 @@ pipeline {
             }
         }
 
-        stage('6. Security Gate - Analyse des résultats') {
+        stage('8. Security Gate - Analyse des résultats') {
             steps {
                 script {
                     def requiredReports = ['semgrep', 'trivy', 'zap']
@@ -342,7 +427,7 @@ pipeline {
             }
         }
 
-        stage('7. Module IA - Analyse complémentaire') {
+        stage('9. Module IA - Analyse complémentaire') {
             when {
                 allOf {
                     expression { fileExists('ai_module/analyze.py') }
@@ -361,7 +446,7 @@ pipeline {
             }
         }
 
-        stage('8. Décision finale du pipeline') {
+        stage('10. Décision finale du pipeline') {
             steps {
                 script {
                     if (env.GATE_RC == '1') {
@@ -371,14 +456,14 @@ pipeline {
                         error('PIPELINE BLOQUÉ : Security Gate incomplet ou en erreur. Consulte les rapports.')
                     }
                     if (currentBuild.currentResult != 'SUCCESS') {
-                        error('PIPELINE BLOQUÉ : au moins un contrôle technique ou une étape d’analyse a échoué.')
+                        error('PIPELINE BLOQUÉ : un test, un contrôle technique ou une étape d’analyse a échoué.')
                     }
-                    echo 'Tous les contrôles sont terminés avec succès.'
+                    echo 'Tous les tests et contrôles sont terminés avec succès.'
                 }
             }
         }
 
-        stage('9. Déploiement local sur Minikube') {
+        stage('11. Déploiement local sur Minikube') {
             when {
                 allOf {
                     expression { params.DEPLOY }
@@ -472,8 +557,17 @@ spec:
                 docker rm -f "juice-staging-$BUILD_NUMBER" "zap-$BUILD_NUMBER" >/dev/null 2>&1 || true
                 docker network rm "$NET" >/dev/null 2>&1 || true
             '''
+            // Publication des résultats de tests dans Jenkins (onglet « Tests »).
+            // Protégé : si le plugin JUnit manquait, le build ne casserait pas ici.
+            script {
+                try {
+                    junit(testResults: 'security-reports/tests/*.xml', allowEmptyResults: true)
+                } catch (err) {
+                    echo "Publication JUnit impossible : ${err}"
+                }
+            }
             archiveArtifacts(
-                artifacts: 'security-reports/**/*.json,security-reports/*.json,k8s-generated.yaml',
+                artifacts: 'security-reports/**/*.json,security-reports/*.json,security-reports/tests/*.xml,k8s-generated.yaml',
                 allowEmptyArchive: true
             )
         }
