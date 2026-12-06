@@ -279,6 +279,7 @@ pipeline {
 
                         # Les codes 1 et 2 de ZAP peuvent signaler des alertes.
                         # Le code 3 ou supérieur correspond à un échec technique.
+                        # -J : nom relatif, ZAP l'écrit déjà dans /zap/wrk.
                         set +e
                         docker run --rm \
                             --name "zap-$BUILD_NUMBER" \
@@ -287,7 +288,7 @@ pipeline {
                             ghcr.io/zaproxy/zaproxy:stable \
                             zap-baseline.py \
                             -t http://juice:3000 \
-                            -J /zap/wrk/zap.json \
+                            -J zap.json \
                             -m 3 \
                             -I
                         zap_rc=$?
