@@ -244,3 +244,16 @@ OWASP Juice Shop and any contributions are Copyright © by Bjoern Kimminich & th
 2014-2026.
 
 ![Juice Shop Logo](https://raw.githubusercontent.com/juice-shop/juice-shop/master/frontend/src/assets/public/images/JuiceShop_Logo_400px.png)
+
+
+---
+
+## Projet PFA DevSecOps (L3TDSI)
+
+Ce dépôt est utilisé comme application cible d'un pipeline DevSecOps Jenkins :
+
+- **Déclenchement automatique** : scrutation GitHub toutes les 5 minutes + build nocturne
+- **Tests** : tests unitaires du serveur et tests fonctionnels sur l'application construite
+- **Sécurité** : Semgrep (SAST), OWASP Dependency-Check (SCA), Trivy (image), OWASP ZAP (DAST)
+- **Security Gate** : baseline des vulnérabilités connues ; blocage sur toute nouvelle vulnérabilité CRITICAL ou escalade vers CRITICAL
+- **Déploiement** : cluster Kubernetes local (Minikube)
