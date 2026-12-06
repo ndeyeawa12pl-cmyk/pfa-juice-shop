@@ -41,13 +41,15 @@ pipeline {
         )
     }
 
+    // GATE_RC n'est volontairement PAS défini ici : une variable déclarée
+    // dans environment{} ne peut pas être modifiée par une étape ultérieure.
+    // Tant que l'étape 6 n'a pas tourné, env.GATE_RC est vide (donc != '0').
     environment {
         IMAGE         = "pfa/juice-shop:${env.BUILD_NUMBER}"
         REPORTS       = "${env.WORKSPACE}/security-reports"
         NET           = "pfa-juice-net-${env.BUILD_NUMBER}"
         BASELINE_FILE = "${env.JENKINS_HOME}/security-baseline/${env.JOB_NAME}/baseline.json"
         K8S_NAMESPACE = 'juice-shop'
-        GATE_RC       = '99'
     }
 
     stages {
