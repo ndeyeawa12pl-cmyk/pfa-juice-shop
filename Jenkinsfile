@@ -1,4 +1,3 @@
-
 // =====================================================================
 // Pipeline DevSecOps - OWASP Juice Shop (PFA)
 // Déploiement local : Minikube
@@ -8,6 +7,8 @@
 // CRITICAL) bloquent. Les erreurs techniques et rapports incomplets bloquent
 // également : un contrôle non exécuté ne peut pas être déclaré réussi.
 // Les tests (unitaires et fonctionnels) doivent tous réussir.
+// L'image validée est publiée sur Docker Hub, puis déployée depuis
+// Docker Hub : le même fonctionnement servira pour Amazon EKS.
 // =====================================================================
 
 pipeline {
@@ -51,7 +52,12 @@ pipeline {
         booleanParam(
             name: 'DEPLOY',
             defaultValue: true,
-            description: 'Déployer sur le cluster Minikube local après validation de tous les contrôles.'
+            description: 'Publier sur Docker Hub puis déployer sur le cluster après validation de tous les contrôles.'
+        )
+        choice(
+            name: 'SERVICE_TYPE',
+            choices: ['NodePort', 'LoadBalancer'],
+            description: 'Exposition du service Kubernetes : NodePort en local (Minikube), LoadBalancer sur AWS EKS.'
         )
     }
 
@@ -78,7 +84,7 @@ pipeline {
                         rm -rf "$REPORTS"
                         mkdir -p "$REPORTS/tests"
                         mkdir -p "$(dirname "$BASELINE_FILE")"
-                        for f in ci/security_gate.py ci/functional_tests.sh; do
+                        for f in ci/security_gate.py ci/functional_tests.sh k8s/juice-shop.yaml; do
                             test -f "$f" || {
                                 echo "ERREUR : $f est introuvable dans le dépôt."
                                 exit 1
@@ -123,7 +129,6 @@ pipeline {
 
                             if [ "$DEPLOY_ENABLED" = "true" ]; then
                                 kubectl get nodes
-                                docker exec minikube ctr version
                             fi
                         '''
                     }
@@ -131,7 +136,7 @@ pipeline {
             }
         }
 
-        stage('3. Tests unitaires') {
+        stage('3. Installation des dépendances et tests unitaires') {
             steps {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     withEnv(["APP_CONTEXT=${params.APP_CONTEXT?.trim() ? params.APP_CONTEXT.trim() : '.'}"]) {
@@ -177,7 +182,7 @@ pipeline {
             }
         }
 
-        stage('4. Construction de l’image depuis le dépôt') {
+        stage('4. Compilation et construction de l’image') {
             steps {
                 withEnv(["APP_CONTEXT=${params.APP_CONTEXT?.trim() ? params.APP_CONTEXT.trim() : '.'}"]) {
                     sh '''
@@ -258,9 +263,11 @@ pipeline {
                                                 --disableNodeAudit \
                                                 --nvdApiKey "$NVD_KEY" \
                                                 --format JSON \
+                                                --format HTML \
                                                 --out /report
                                             test -s "$REPORTS/dc/dependency-check-report.json"
                                             cp "$REPORTS/dc/dependency-check-report.json" "$REPORTS/dependency-check.json"
+                                            cp "$REPORTS/dc/dependency-check-report.html" "$REPORTS/dependency-check.html" 2>/dev/null || true
                                         '''
                                     }
                                 } else {
@@ -279,9 +286,11 @@ pipeline {
                                             --exclude "**/security-reports/**" \
                                             --disableNodeAudit \
                                             --format JSON \
+                                            --format HTML \
                                             --out /report
                                         test -s "$REPORTS/dc/dependency-check-report.json"
                                         cp "$REPORTS/dc/dependency-check-report.json" "$REPORTS/dependency-check.json"
+                                        cp "$REPORTS/dc/dependency-check-report.html" "$REPORTS/dependency-check.html" 2>/dev/null || true
                                     '''
                                 }
                             }
@@ -376,6 +385,7 @@ pipeline {
                             zap-baseline.py \
                             -t http://juice:3000 \
                             -J zap.json \
+                            -r zap.html \
                             -m 3 \
                             -I
                         zap_rc=$?
@@ -391,6 +401,7 @@ pipeline {
                             exit 1
                         }
                         cp "$REPORTS/zap-wrk/zap.json" "$REPORTS/zap.json"
+                        cp "$REPORTS/zap-wrk/zap.html" "$REPORTS/zap.html" 2>/dev/null || true
                     '''
                 }
             }
@@ -463,7 +474,7 @@ pipeline {
             }
         }
 
-        stage('11. Déploiement local sur Minikube') {
+        stage('11. Publication de l’image sur Docker Hub') {
             when {
                 allOf {
                     expression { params.DEPLOY }
@@ -473,80 +484,59 @@ pipeline {
                 }
             }
             steps {
-                sh '''
-                    set -eu
-                    echo "Runtime Minikube confirmé : containerd"
-                    docker save "$IMAGE" | docker exec -i minikube ctr -n k8s.io images import -
-                    docker exec minikube ctr -n k8s.io images list | grep -F "$IMAGE"
-                '''
+                script {
+                    // Identifiant Jenkins de type « Username with password » :
+                    // nom d'utilisateur Docker Hub + jeton d'accès (pas le mot de passe).
+                    withCredentials([usernamePassword(credentialsId: 'dockerhub-creds',
+                                                      usernameVariable: 'DH_USER',
+                                                      passwordVariable: 'DH_TOKEN')]) {
+                        sh '''
+                            set -eu
+                            REMOTE_IMAGE="$DH_USER/juice-shop:$BUILD_NUMBER"
+                            echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                            docker tag "$IMAGE" "$REMOTE_IMAGE"
+                            docker push "$REMOTE_IMAGE"
+                            docker logout
+                            echo "$REMOTE_IMAGE" > "$REPORTS/published_image.txt"
+                            echo "Image publiée : $REMOTE_IMAGE"
+                        '''
+                    }
+                    env.PUBLISHED_IMAGE = readFile("${env.REPORTS}/published_image.txt").trim()
+                }
+            }
+        }
 
-                writeFile file: 'k8s-generated.yaml', text: '''
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: juice-shop
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: juice-shop
-  namespace: juice-shop
-  labels:
-    app: juice-shop
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: juice-shop
-  template:
-    metadata:
-      labels:
-        app: juice-shop
-    spec:
-      automountServiceAccountToken: false
-      containers:
-        - name: juice-shop
-          image: pfa/juice-shop:BUILD_NUMBER_PLACEHOLDER
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 3000
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
-          readinessProbe:
-            httpGet:
-              path: /rest/admin/application-version
-              port: 3000
-            initialDelaySeconds: 10
-            periodSeconds: 5
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: juice-shop
-  namespace: juice-shop
-spec:
-  type: NodePort
-  selector:
-    app: juice-shop
-  ports:
-    - port: 3000
-      targetPort: 3000
-      nodePort: 30080
-'''.replace('BUILD_NUMBER_PLACEHOLDER', env.BUILD_NUMBER)
-                sh 'kubectl apply -f k8s-generated.yaml'
-                sh 'kubectl -n "$K8S_NAMESPACE" rollout status deployment/juice-shop --timeout=180s'
-                sh 'kubectl -n "$K8S_NAMESPACE" get pods,svc -o wide'
+        stage('12. Déploiement sur Kubernetes') {
+            when {
+                allOf {
+                    expression { params.DEPLOY }
+                    expression { !params.RESET_BASELINE }
+                    expression { env.GATE_RC == '0' }
+                    expression { return env.PUBLISHED_IMAGE != null && env.PUBLISHED_IMAGE.trim() != '' }
+                    expression { currentBuild.currentResult == 'SUCCESS' }
+                }
+            }
+            steps {
+                // Le manifeste vit dans le dépôt (k8s/juice-shop.yaml) ; seules
+                // l'image et l'exposition du service changent entre local et AWS.
+                withEnv([
+                    "DEPLOY_IMAGE=${env.PUBLISHED_IMAGE}",
+                    "SERVICE_TYPE=${params.SERVICE_TYPE}"
+                ]) {
+                    sh '''
+                        set -eu
+                        sed -e "s#IMAGE_PLACEHOLDER#$DEPLOY_IMAGE#" \
+                            -e "s#SERVICE_TYPE_PLACEHOLDER#$SERVICE_TYPE#" \
+                            k8s/juice-shop.yaml > k8s-generated.yaml
+                        if grep -v '^ *#' k8s-generated.yaml | grep -q PLACEHOLDER; then
+                            echo "ERREUR : le manifeste généré contient encore un PLACEHOLDER."
+                            exit 1
+                        fi
+                        kubectl apply -f k8s-generated.yaml
+                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/juice-shop --timeout=300s
+                        kubectl -n "$K8S_NAMESPACE" get pods,svc -o wide
+                    '''
+                }
             }
         }
     }
@@ -567,9 +557,17 @@ spec:
                 }
             }
             archiveArtifacts(
-                artifacts: 'security-reports/**/*.json,security-reports/*.json,security-reports/tests/*.xml,k8s-generated.yaml',
+                artifacts: 'security-reports/**/*.json,security-reports/*.json,security-reports/*.html,security-reports/tests/*.xml,k8s-generated.yaml',
                 allowEmptyArchive: true
             )
+            // Nettoyage : garde les images Juice Shop des 2 derniers builds
+            // (2 étiquettes par build : locale + Docker Hub) et supprime le reste,
+            // pour éviter que le disque se remplisse.
+            sh '''
+                docker images --format '{{.Repository}}:{{.Tag}}'                     | grep -E '(^|/)juice-shop:[0-9]+$'                     | sort -t: -k2 -n                     | head -n -4                     | xargs -r docker rmi >/dev/null 2>&1 || true
+                docker image prune -f >/dev/null 2>&1 || true
+                docker exec minikube crictl rmi --prune >/dev/null 2>&1 || true
+            '''
         }
         success {
             echo 'Pipeline terminé : SUCCESS.'
