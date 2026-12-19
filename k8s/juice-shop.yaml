@@ -1,0 +1,66 @@
+# Manifeste Kubernetes de Juice Shop (PFA DevSecOps)
+# Les deux valeurs en majuscules ci-dessous sont remplacées par le pipeline Jenkins :
+#   IMAGE_PLACEHOLDER        -> image publiée sur Docker Hub (ex. compte/juice-shop:57)
+#   SERVICE_TYPE_PLACEHOLDER -> NodePort (Minikube) ou LoadBalancer (AWS EKS)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: juice-shop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: juice-shop
+  namespace: juice-shop
+  labels:
+    app: juice-shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: juice-shop
+  template:
+    metadata:
+      labels:
+        app: juice-shop
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: juice-shop
+          image: IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            httpGet:
+              path: /rest/admin/application-version
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: juice-shop
+  namespace: juice-shop
+spec:
+  type: SERVICE_TYPE_PLACEHOLDER
+  selector:
+    app: juice-shop
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30080
