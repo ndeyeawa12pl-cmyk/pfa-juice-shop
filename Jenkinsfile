@@ -521,7 +521,7 @@ pipeline {
                 // l'image et l'exposition du service changent entre local et AWS.
                 withEnv([
                     "DEPLOY_IMAGE=${env.PUBLISHED_IMAGE}",
-                    "SERVICE_TYPE=${params.SERVICE_TYPE}"
+                    "SERVICE_TYPE=${params.SERVICE_TYPE}  ?: 'NodePort'"
                 ]) {
                     sh '''
                         set -eu
