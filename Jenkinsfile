@@ -200,7 +200,9 @@ pipeline {
         }
 
         stage('5. Scans de sécurité') {
-            parallel {
+            // Scans lancés l'un après l'autre (et non en parallèle) : la VM
+            // ne dispose pas d'assez de mémoire pour les trois à la fois.
+            stages {
                 stage('Semgrep - SAST') {
                     steps {
                         catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
@@ -521,7 +523,7 @@ pipeline {
                 // l'image et l'exposition du service changent entre local et AWS.
                 withEnv([
                     "DEPLOY_IMAGE=${env.PUBLISHED_IMAGE}",
-                    "SERVICE_TYPE=${params.SERVICE_TYPE}  ?: 'NodePort'"
+                    "SERVICE_TYPE=${params.SERVICE_TYPE ?: 'NodePort'}"
                 ]) {
                     sh '''
                         set -eu
