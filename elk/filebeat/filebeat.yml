@@ -1,0 +1,25 @@
+# Filebeat : collecte des journaux pour ELK (PFA DevSecOps)
+filebeat.inputs:
+  # Journaux de tous les pods Kubernetes (dont Juice Shop), au format containerd
+  - type: filestream
+    id: kubernetes-pods
+    paths:
+      - /var/log/pods/*/*/*.log
+    parsers:
+      - container:
+          stream: all
+    fields:
+      source: kubernetes
+
+  # Alertes de Falco (une alerte JSON par ligne)
+  - type: filestream
+    id: falco-events
+    paths:
+      - /var/log/falco/events.json
+    fields:
+      source: falco
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: warning
