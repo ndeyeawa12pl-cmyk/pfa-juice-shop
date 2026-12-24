@@ -535,7 +535,7 @@ pipeline {
                             exit 1
                         fi
                         kubectl apply -f k8s-generated.yaml
-                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/juice-shop --timeout=300s
+                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/juice-shop --timeout=900s
                         kubectl -n "$K8S_NAMESPACE" get pods,svc -o wide
                     '''
                 }
